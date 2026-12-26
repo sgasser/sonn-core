@@ -29,6 +29,8 @@ export type AirplayGroupParticipant = {
    * reAnchor re-anchors an already-streaming sender (leader was solo / member joined);
    * false just re-attaches (track change, stays synced). */
   startGroupedSender(anchorNtp: bigint, reAnchor: boolean): Promise<boolean>;
+  /** Let the leader's receiver play members along with its one session; returns those it takes. */
+  carry(members: AirplayGroupParticipant[]): Promise<AirplayGroupParticipant[]>;
   stopLocal(): Promise<void>;
   markAttachedToLeader(leaderId: number): void;
   clearLeaderAttachment(): void;
@@ -106,23 +108,29 @@ class AirplayGroupController {
    */
   public async startSyncedGroup(leaderZoneId: number, reAnchor: boolean): Promise<boolean> {
     const group = getGroupByZone(leaderZoneId);
-    if (!group || group.leader !== leaderZoneId || group.members.length === 0) {
-      return false;
-    }
     const leader = this.outputs.get(leaderZoneId);
-    if (!leader) {
+    if (!leader || (group && group.leader !== leaderZoneId)) {
       return false;
     }
-    const ids = [...new Set([leaderZoneId, ...group.members])];
-    const participants = ids
+    const members = group?.members.join();
+    const ids = [...new Set([leaderZoneId, ...(group?.members ?? [])])];
+    const outputs = ids
       .map((id) => this.outputs.get(id))
       .filter((o): o is AirplayGroupParticipant => Boolean(o));
-    if (participants.length === 0) {
+    // Also asked without members: the receiver may still group the room from before.
+    const carried = await leader.carry(outputs.filter((o) => o !== leader));
+    if (members !== getGroupByZone(leaderZoneId)?.members.join()) {
+      // The group changed while the receiver was busy with it.
+      return this.startSyncedGroup(leaderZoneId, reAnchor);
+    }
+    carried.forEach((member) => member.markAttachedToLeader(leaderZoneId));
+    const participants = outputs.filter((o) => !carried.includes(o));
+    if (!group?.members.length || (carried.length > 0 && participants.length === 1)) {
       return false;
     }
     const signature = [...ids].sort((a, b) => a - b).join(',');
     const allRunning =
-      participants.length === ids.length && participants.every((p) => p.isRunning());
+      outputs.length === ids.length && participants.every((p) => p.isRunning());
     if (reAnchor && allRunning && this.syncedSignature.get(leaderZoneId) === signature) {
       // Already synced with this exact membership and all senders running. This is
       // a redundant re-sync (group 'update' events fire on volume/state changes

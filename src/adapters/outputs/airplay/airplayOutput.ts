@@ -10,6 +10,8 @@ import { computeGroupAnchorNtp } from '@/adapters/outputs/airplay/ap2Sender';
 import { AirplayLaneSender } from '@/adapters/outputs/airplay/laneSender';
 import type { AirplaySender } from '@/adapters/outputs/airplay/airplaySender';
 import { AirplayStreamSession } from '@/adapters/outputs/airplay/airplayStreamSession';
+import { MusicServerRoom } from '@/adapters/outputs/airplay/musicServerRoom';
+import type { AirplayGroupParticipant } from '@/application/outputs/airplayGroupController';
 import type { OutputPorts } from '@/adapters/outputs/outputPorts';
 import { waitForReadableStream } from '@/shared/audio/streamReadiness';
 
@@ -42,6 +44,8 @@ export interface AirPlayOutputConfig {
   features?: string;
   flags?: string;
   model?: string;
+  /** Zone of this room on a Loxone Music Server Gen 1, which then groups its rooms itself. */
+  musicServerZone?: number;
   /** Multiroom sync offset (ms) for this output; positive = plays later. NOT the buffer. */
   latencyMs?: number;
   /**
@@ -98,6 +102,14 @@ export const AIRPLAY_OUTPUT_DEFINITION: OutputConfigDefinition = {
         'Device read-ahead buffer in ms (default 750). Raise (e.g. 1500) for devices that stutter or underrun; higher = more resilient but slower start/skip. Range 250–5000.',
     },
     {
+      id: 'musicServerZone',
+      label: 'Loxone Music Server zone',
+      type: 'number',
+      advanced: true,
+      description:
+        'Only for a room of a Loxone Music Server Gen 1: its zone number there. Grouped rooms are then grouped on the Music Server, which cannot open many AirPlay sessions at once.',
+    },
+    {
       id: 'debug',
       label: 'Debug logging',
       type: 'boolean',
@@ -134,6 +146,11 @@ export class AirPlayOutput implements ZoneOutput {
   private lastSession: PlaybackSession | null = null;
   private attachedLeaderId: number | null = null;
   private groupSource: PassThrough | null = null;
+  private readonly musicServer: MusicServerRoom | null;
+  /** True while the leader's Music Server plays this room along, without a session of its own. */
+  private carried = false;
+  /** The rooms our Music Server plays along with this one. */
+  private carriedRooms: AirPlayOutput[] = [];
 
   private retryTimer: NodeJS.Timeout | null = null;
   private retryAttempt = 0;
@@ -182,6 +199,7 @@ export class AirPlayOutput implements ZoneOutput {
       { zoneId, zoneName },
     );
     this.streamSession = new AirplayStreamSession(zoneId, this.ports.engine);
+    this.musicServer = config.musicServerZone ? new MusicServerRoom(config.host.trim(), config.musicServerZone) : null;
     // On a track-change source swap, flush the device buffer + ring and re-bind to
     // the fresh stream so the old track's buffered tail is dropped at the seam.
     this.streamSession.setOnResubscribe((stream) => this.sender.rebind(stream));
@@ -250,6 +268,11 @@ export class AirPlayOutput implements ZoneOutput {
       this.log.info('joined leader AirPlay session (multiroom)', { zoneId: this.zoneId });
       return;
     }
+    if (this.carried) {
+      // No longer a member, so the room needs a session of its own again.
+      this.carried = false;
+      this.running = false;
+    }
 
     if (this.running || this.starting) {
       // Already active; just make sure the source is bound and volume is current.
@@ -272,10 +295,22 @@ export class AirPlayOutput implements ZoneOutput {
     // If we lead a group with members, start every member sample-accurately from a
     // shared NTP anchor instead of a solo start. Falls through to solo when we are
     // not a leader-with-members (or the synced start could not be set up).
+    if (this.musicServer) {
+      // Hold the start of the track while the rooms are being grouped.
+      this.streamSession.getStream();
+    }
     if (await this.ports.airplayGroup.startSyncedGroup(this.zoneId, true)) {
       this.running = true;
       this.clearRetry();
       void this.updateMetadata(session);
+      return;
+    }
+    // Grouping can take seconds, in which the zone may have been stopped or started again.
+    if (this.paused || !this.lastSession) {
+      this.ports.airplayGroup.onLeaderStopped(this.zoneId);
+      return;
+    }
+    if (this.lastSession !== session || this.running || this.starting) {
       return;
     }
 
@@ -424,7 +459,7 @@ export class AirPlayOutput implements ZoneOutput {
     }
     this.currentVolume = clamped;
     this.noteOutboundVolume(clamped);
-    await this.sender.setVolume(this.currentVolume);
+    await this.sendVolume();
   }
 
   /**
@@ -550,8 +585,18 @@ export class AirPlayOutput implements ZoneOutput {
     this.volumeAssertTimer = timer;
   }
 
+  /** In a Music Server group an AirPlay volume moves every room, so each room is set on the server. */
+  private async sendVolume(): Promise<void> {
+    if (this.musicServer && (this.carried || this.carriedRooms.some((room) => room.carried))) {
+      await this.musicServer.setVolume(this.currentVolume);
+      return;
+    }
+    await this.sender.setVolume(this.currentVolume);
+  }
+
   private pushVolume(reason: string): void {
-    if (!this.sender.isRunning()) {
+    this.carriedRooms.filter((room) => room.carried).forEach((room) => room.pushVolume(reason));
+    if (!this.sender.isRunning() && !this.carried) {
       return;
     }
     this.log.debug('AirPlay volume assert', {
@@ -560,7 +605,7 @@ export class AirPlayOutput implements ZoneOutput {
       reason,
     });
     this.noteOutboundVolume(this.currentVolume);
-    void this.sender.setVolume(this.currentVolume);
+    void this.sendVolume();
   }
 
   private clearVolumeAssert(): void {
@@ -716,6 +761,44 @@ export class AirPlayOutput implements ZoneOutput {
     this.groupSource = null;
   }
 
+  /** Group the members on our Music Server, so they hear our session; returns those it plays along. */
+  public async carry(members: AirplayGroupParticipant[]): Promise<AirplayGroupParticipant[]> {
+    const server = this.musicServer;
+    if (!server) {
+      return [];
+    }
+    const rooms = members.filter(
+      (member): member is AirPlayOutput =>
+        member instanceof AirPlayOutput && member.musicServer?.host === server.host,
+    );
+    this.carriedRooms.filter((room) => !rooms.includes(room)).forEach((room) => void room.stopLocal());
+    rooms.filter((room) => !room.carried).forEach((room) => room.endOwnSession());
+    try {
+      await server.lead(rooms.flatMap((room) => room.musicServer ?? []));
+    } catch (err) {
+      this.log.warn('Music Server did not group the rooms', {
+        zoneId: this.zoneId,
+        message: err instanceof Error ? err.message : String(err),
+      });
+      return rooms.filter((room) => room.carried);
+    }
+    this.carriedRooms = rooms;
+    rooms.forEach((room) => {
+      room.carried = true;
+      room.running = true;
+    });
+    return rooms;
+  }
+
+  private endOwnSession(): void {
+    this.stopProgressTimer();
+    this.clearVolumeAssert();
+    this.sender.stop();
+    this.destroyGroupSource();
+    this.streamSession.dispose();
+    this.carriedRooms = [];
+  }
+
   /** Start this output's sender from a leader's shared PCM stream (grouped member). */
   public async startFromLeaderStream(stream: NodeJS.ReadableStream, volume: number): Promise<void> {
     this.currentVolume = Math.min(100, Math.max(0, Math.round(volume)));
@@ -734,6 +817,10 @@ export class AirPlayOutput implements ZoneOutput {
     this.destroyGroupSource();
     this.running = false;
     this.starting = false;
+    if (this.carried) {
+      this.carried = false;
+      void this.musicServer?.leave();
+    }
   }
 
   public markAttachedToLeader(leaderId: number): void {

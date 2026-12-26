@@ -82,6 +82,7 @@ import './airplayLane.test';
 import './airplayPcmRing.test';
 import './airplayRaopSession.test';
 import './airplayGroupEnd.test';
+import './airplayMusicServerGroup.test';
 import './mdnsAdvertisedAddresses.test';
 import './lineInCommandQueue.test';
 import './lineInActivationService.test';

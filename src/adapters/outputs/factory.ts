@@ -301,6 +301,7 @@ function createAirplayOutput(
   const flags = extras?.flags;
   const model = extras?.model;
   const latencyMs = extras?.latencyMs;
+  const musicServerZone = Number(extras?.musicServerZone);
   const rawBufferMs = extras?.bufferMs;
   const bufferMs =
     rawBufferMs === undefined || rawBufferMs === null || rawBufferMs === ''
@@ -328,6 +329,7 @@ function createAirplayOutput(
       flags: typeof flags === 'string' ? flags : undefined,
       model: typeof model === 'string' ? model : undefined,
       latencyMs: typeof latencyMs === 'number' ? latencyMs : undefined,
+      musicServerZone: Number.isInteger(musicServerZone) ? musicServerZone : undefined,
       bufferMs: Number.isFinite(bufferMs) ? bufferMs : undefined,
     },
     ports,
