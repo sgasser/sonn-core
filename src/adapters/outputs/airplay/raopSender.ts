@@ -80,6 +80,8 @@ export class RaopSender implements AirplaySender {
   private readonly clock = new PacketClock(RAOP_FRAMES_PER_PACKET, BYTES_PER_PACKET);
   private currentVolume = 30;
   private starting = false;
+  /** Set by a stop or pause, which may arrive while a session is still opening. */
+  private cancelled = false;
   private paused = false;
   /** Shared anchor for a synced group; absolute unix-epoch NTP. */
   private groupStartNtp: bigint | null = null;
@@ -127,6 +129,7 @@ export class RaopSender implements AirplaySender {
       return false;
     }
     this.starting = true;
+    this.cancelled = false;
     try {
       this.ring.attach(source);
       const primed = await this.ring.waitForPrime(PRIME_MS);
@@ -311,6 +314,7 @@ export class RaopSender implements AirplaySender {
    * a second set on top of the first.
    */
   private closeSession(reason: 'pause' | 'stop'): void {
+    this.cancelled = true;
     if (!this.streamer && !this.session) {
       return;
     }
@@ -341,6 +345,10 @@ export class RaopSender implements AirplaySender {
         ...(this.config.dacp ? { dacp: this.config.dacp } : {}),
       });
       this.session = session;
+      if (this.cancelled) {
+        this.closeSession('stop');
+        return false;
+      }
       this.streamer = new RaopStreamer({
         host: this.config.host,
         session,
@@ -353,6 +361,9 @@ export class RaopSender implements AirplaySender {
       this.anchorFrames = ntpToFrames(startNtp);
       this.streamer.start(startNtp);
       await this.setVolume(this.currentVolume);
+      if (this.cancelled) {
+        return false;
+      }
       this.startSendLoop();
       this.log.info('RAOP sender started', {
         ...this.context,

@@ -100,3 +100,35 @@ test('the receiver is told when a session ends, by a pause and by a stop', async
     receiver.stop();
   }
 });
+
+test('a stop that arrives while the session is still opening ends it', async () => {
+  const methods: string[] = [];
+  const receiver = new AirPlayReceiver(
+    {
+      name: 'test',
+      port: 0,
+      onRequest: (info) => {
+        methods.push(info.method);
+        if (info.method === 'ANNOUNCE') {
+          sender.stop();
+        }
+      },
+    },
+    () => undefined,
+  );
+  const advertisement = await receiver.start();
+  const source = fastSource();
+  const sender = new RaopSender(
+    { host: '127.0.0.1', port: advertisement.port },
+    { zoneId: 1, zoneName: 'Test' },
+  );
+  try {
+    assert.equal(await sender.start(source.stream, 40), false, 'a stopped start is not a start');
+    assert.equal(sender.isRunning(), false);
+    assert.ok(await waitUntil(() => methods.includes('TEARDOWN'), 2000), 'the receiver should be told');
+  } finally {
+    sender.stop();
+    source.stop();
+    receiver.stop();
+  }
+});
