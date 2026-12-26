@@ -772,7 +772,13 @@ export class AirPlayOutput implements ZoneOutput {
         member instanceof AirPlayOutput && member.musicServer?.host === server.host,
     );
     this.carriedRooms.filter((room) => !rooms.includes(room)).forEach((room) => void room.stopLocal());
-    rooms.filter((room) => !room.carried).forEach((room) => room.endOwnSession());
+    const joining = rooms.filter((room) => !room.carried);
+    joining.forEach((room) => room.endOwnSession());
+    // Rooms that join a running session can leave the whole group waiting for good, so it starts anew.
+    const reopen = joining.length > 0 && this.sender.isRunning();
+    if (reopen) {
+      this.sender.stop();
+    }
     try {
       await server.lead(rooms.flatMap((room) => room.musicServer ?? []));
     } catch (err) {
@@ -787,6 +793,10 @@ export class AirPlayOutput implements ZoneOutput {
       room.carried = true;
       room.running = true;
     });
+    const stream = reopen && this.running && !this.paused ? this.streamSession.getStream() : null;
+    if (stream && (await this.sender.start(stream, this.currentVolume))) {
+      this.assertDeviceVolume('rooms joined');
+    }
     return rooms;
   }
 

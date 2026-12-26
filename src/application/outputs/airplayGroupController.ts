@@ -253,6 +253,10 @@ class AirplayGroupController {
     // whole group from a fresh shared anchor (frame-locked), rather than the
     // unsynced best-effort attach.
     await this.startSyncedGroup(leaderZoneId, true);
+    if (!leader.isRunning()) {
+      // Stopped while its rooms were being grouped.
+      this.onLeaderStopped(leaderZoneId);
+    }
   }
 
   private async attachMemberToLeader(

@@ -86,7 +86,12 @@ class FakeMusicServer {
 type Room = { output: AirPlayOutput; opened: () => number; ended: () => number; stop: () => void };
 
 async function inHouse(
-  run: (rooms: [Room, Room, Room], server: FakeMusicServer, session: Parameters<AirPlayOutput['play']>[0]) => Promise<void>,
+  run: (
+    rooms: [Room, Room, Room],
+    server: FakeMusicServer,
+    session: Parameters<AirPlayOutput['play']>[0],
+    syncGroup: () => Promise<void>,
+  ) => Promise<void>,
 ): Promise<void> {
   const ports = makeOutputPortsFake({} as ConfigPort);
   const timers: NodeJS.Timeout[] = [];
@@ -128,7 +133,7 @@ async function inHouse(
   } as unknown as Parameters<AirPlayOutput['play']>[0];
   server.start();
   try {
-    await run(rooms as [Room, Room, Room], server, session);
+    await run(rooms as [Room, Room, Room], server, session, () => ports.airplayGroup.syncCurrentGroup(81));
   } finally {
     timers.forEach(clearInterval);
     removeGroupByLeader(81);
@@ -170,18 +175,43 @@ test('grouped Music Server rooms share one session, each at its own volume, unti
   });
 });
 
-test('a room that leaves or joins a Music Server group does not end the session', async () => {
+test('a room that leaves a Music Server group does not end the session, one that joins renews it', async () => {
   await inHouse(async ([leader, , third], server, session) => {
     group(81, 82, 83);
     await leader.output.play(session);
     group(81, 82);
     await third.output.stopLocal();
     await leader.output.play({ ...session, stream: { id: 'stream-2' } } as typeof session);
-    assert.deepEqual(server.groups, [[1, 2]]);
+    assert.deepEqual([server.groups, leader.opened(), leader.ended()], [[[1, 2]], 1, 0]);
     group(81, 82, 83);
     await leader.output.play({ ...session, stream: { id: 'stream-3' } } as typeof session);
     assert.deepEqual(server.groups, [[1, 2, 3]]);
-    assert.deepEqual([leader.opened(), leader.ended(), third.output.isRunning()], [1, 0, true]);
+    assert.deepEqual([leader.opened(), third.output.isRunning()], [2, true]);
+  });
+});
+
+test('rooms that join while the music plays get their volume and a fresh session', async () => {
+  await inHouse(async ([leader, , third], server, session, syncGroup) => {
+    group(81, 82);
+    await leader.output.play(session);
+    group(81, 82, 83);
+    server.onSync = () => assert.equal(leader.opened(), 1, 'the session reopens after the grouping');
+    await syncGroup();
+    assert.deepEqual([leader.opened(), third.opened(), server.groups], [2, 0, [[1, 2, 3]]]);
+    assert.ok(await waitUntil(() => leader.ended() === 1));
+    assert.ok(await waitUntil(() => server.volumes()[3] === 30));
+  });
+});
+
+test('a stop while rooms join a playing group leaves no session', async () => {
+  await inHouse(async ([leader], server, session, syncGroup) => {
+    group(81, 82);
+    await leader.output.play(session);
+    group(81, 82, 83);
+    server.onSync = () => void leader.output.stop(session);
+    await syncGroup();
+    assert.ok(await waitUntil(() => server.groups.length === 0));
+    assert.equal(leader.opened() - leader.ended(), 0);
   });
 });
 
