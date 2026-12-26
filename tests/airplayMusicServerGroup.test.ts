@@ -26,6 +26,8 @@ async function waitUntil(condition: () => boolean, timeoutMs = 5000): Promise<bo
 class FakeMusicServer {
   public groups: number[][] = [];
   public readonly players = new Map<number, { volume: number; power: number }>();
+  /** Loxone's service does not answer. */
+  public broken = false;
   /** Runs while the server is busy grouping. */
   public onSync: () => void = () => undefined;
   private readonly realFetch = globalThis.fetch;
@@ -34,6 +36,7 @@ class FakeMusicServer {
     globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
       const url = new URL(String(input));
       if (url.port === '7091') {
+        if (this.broken) throw new Error('no answer');
         return Response.json(this.loxone(url.pathname.replace('/audio/', '')));
       }
       return url.port === '9000'
@@ -203,6 +206,19 @@ test('a room taken out while the Music Server is still grouping does not play al
     };
     await leader.output.play(session);
     assert.deepEqual([server.groups, third.output.isRunning(), leader.opened()], [[[1, 2]], false, 1]);
+  });
+});
+
+test('rooms the Music Server could not group wait for the next track instead of opening sessions', async () => {
+  await inHouse(async ([leader, second, third], server, session) => {
+    group(81, 82, 83);
+    server.broken = true;
+    await leader.output.play(session);
+    assert.deepEqual([leader.opened(), second.opened(), third.opened()], [1, 0, 0]);
+    server.broken = false;
+    await leader.output.play({ ...session, stream: { id: 'stream-2' } } as typeof session);
+    assert.deepEqual(server.groups, [[1, 2, 3]]);
+    assert.deepEqual([leader.opened(), second.opened(), third.opened()], [1, 0, 0]);
   });
 });
 

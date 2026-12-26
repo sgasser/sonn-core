@@ -776,11 +776,11 @@ export class AirPlayOutput implements ZoneOutput {
     try {
       await server.lead(rooms.flatMap((room) => room.musicServer ?? []));
     } catch (err) {
+      // They stay silent until the next track tries again: a session each could hang the server.
       this.log.warn('Music Server did not group the rooms', {
         zoneId: this.zoneId,
         message: err instanceof Error ? err.message : String(err),
       });
-      return rooms.filter((room) => room.carried);
     }
     this.carriedRooms = rooms;
     rooms.forEach((room) => {
