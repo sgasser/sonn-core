@@ -9,7 +9,8 @@ const TIMEOUT_MS = 15_000;
  * The server answers nothing for seconds while it accepts an AirPlay session, so eight rooms that
  * start together leave it hanging. Rooms that play together are therefore grouped on the server and
  * hear the one session of their leader. The group is dissolved with the session: a radio alarm for
- * one room would otherwise sound in all of them.
+ * one room would otherwise sound in all of them. The rooms leave just before the session ends, as
+ * the server remembers those that are still grouped then and starts them with the leader's next one.
  */
 export class MusicServerRoom {
   /** One queue per server, because grouping reads the server's groups before it changes them. */
@@ -73,6 +74,17 @@ export class MusicServerRoom {
         message: err instanceof Error ? err.message : String(err),
       });
     }
+  }
+
+  /** End the session of this room, which the members hear as well, and leave it at this volume. */
+  public async endSession(members: MusicServerRoom[], volume: number, teardown: () => Promise<void>): Promise<void> {
+    // Leaving takes a moment. Stopping the player instead makes the server hang on the next group.
+    await Promise.all([this, ...members].map((room) => room.setVolume(0)));
+    members.forEach((member) => void member.leave());
+    // Rooms that were taken out just before may still be leaving, too.
+    await MusicServerRoom.queues.get(this.host);
+    await teardown();
+    await this.setVolume(volume);
   }
 
   public async setVolume(level: number): Promise<void> {

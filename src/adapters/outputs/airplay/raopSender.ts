@@ -54,6 +54,8 @@ export interface RaopSenderConfig {
    * receiver can report its own volume changes back to us.
    */
   dacp?: { dacpId: string; activeRemote: string };
+  /** Runs `teardown`, for a receiver that has something to finish while the session is still open. */
+  endSession?: (teardown: () => Promise<void>) => Promise<void>;
 }
 
 /**
@@ -323,10 +325,12 @@ export class RaopSender implements AirplaySender {
     if (this.session) {
       const { rtsp, sessionUrl } = this.session;
       // Told, not just hung up on: ShairTunes2 keeps its player on the dead stream otherwise.
-      void rtsp
-        .request('TEARDOWN', { uri: sessionUrl, timeoutMs: TEARDOWN_TIMEOUT_MS })
-        .catch(() => undefined)
-        .finally(() => rtsp.close());
+      const teardown = (): Promise<void> =>
+        rtsp
+          .request('TEARDOWN', { uri: sessionUrl, timeoutMs: TEARDOWN_TIMEOUT_MS })
+          .then(() => undefined, () => undefined)
+          .finally(() => rtsp.close());
+      void (this.config.endSession?.(teardown) ?? teardown());
       this.session = null;
     }
     this.log.info('RAOP session closed', { ...this.context, reason });

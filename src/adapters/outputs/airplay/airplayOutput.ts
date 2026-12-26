@@ -151,6 +151,8 @@ export class AirPlayOutput implements ZoneOutput {
   private carried = false;
   /** The rooms our Music Server plays along with this one. */
   private carriedRooms: AirPlayOutput[] = [];
+  /** The end of our last session, which a new one or a new group has to wait for. */
+  private sessionEnd: Promise<void> = Promise.resolve();
 
   private retryTimer: NodeJS.Timeout | null = null;
   private retryAttempt = 0;
@@ -195,6 +197,7 @@ export class AirPlayOutput implements ZoneOutput {
         name: zoneName,
         dacp: { dacpId: this.remote.dacpId, activeRemote: this.remote.activeRemote },
         onUnavailable: (reason: string) => this.handleSenderUnavailable(reason),
+        ...(config.musicServerZone ? { endSession: (teardown) => this.endSession(teardown) } : {}),
       },
       { zoneId, zoneName },
     );
@@ -428,6 +431,8 @@ export class AirPlayOutput implements ZoneOutput {
     this.lastSession = null;
     this.streamSession.dispose();
     this.ports.airplayGroup.onLeaderStopped(this.zoneId);
+    // A shutdown must not cut the end of the session short.
+    await this.sessionEnd;
   }
 
   public getPreferredOutput(): PreferredOutput {
@@ -779,6 +784,7 @@ export class AirPlayOutput implements ZoneOutput {
     if (reopen) {
       this.sender.stop();
     }
+    await Promise.all([this, ...rooms].map((room) => room.sessionEnd));
     try {
       await server.lead(rooms.flatMap((room) => room.musicServer ?? []));
     } catch (err) {
@@ -798,6 +804,15 @@ export class AirPlayOutput implements ZoneOutput {
       this.assertDeviceVolume('rooms joined');
     }
     return rooms;
+  }
+
+  private endSession(teardown: () => Promise<void>): Promise<void> {
+    const rooms = this.carriedRooms.filter((room) => room.carried);
+    this.carriedRooms = [];
+    rooms.forEach((room) => (room.carried = false));
+    const members = rooms.flatMap((room) => room.musicServer ?? []);
+    this.sessionEnd = this.musicServer?.endSession(members, this.currentVolume, teardown) ?? teardown();
+    return this.sessionEnd;
   }
 
   private endOwnSession(): void {

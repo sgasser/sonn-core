@@ -30,6 +30,9 @@ class FakeMusicServer {
   public broken = false;
   /** Runs while the server is busy grouping. */
   public onSync: () => void = () => undefined;
+  /** Rooms that started by themselves: grouped when a session ended, but no longer when the next one began. */
+  public readonly woken: number[] = [];
+  private readonly remembered = new Map<number, number[]>();
   private readonly realFetch = globalThis.fetch;
 
   public start(): void {
@@ -37,6 +40,8 @@ class FakeMusicServer {
       const url = new URL(String(input));
       if (url.port === '7091') {
         if (this.broken) throw new Error('no answer');
+        // As on the real server, a session can end before a room has left its group.
+        await new Promise((resolve) => setTimeout(resolve, 20));
         return Response.json(this.loxone(url.pathname.replace('/audio/', '')));
       }
       return url.port === '9000'
@@ -47,6 +52,15 @@ class FakeMusicServer {
 
   public stop(): void {
     globalThis.fetch = this.realFetch;
+  }
+
+  public onAirplay(zone: number, method: string): void {
+    const group = this.groups.find((entry) => entry.includes(zone)) ?? [zone];
+    if (method === 'TEARDOWN') {
+      this.remembered.set(zone, [...group]);
+    } else if (method === 'RECORD') {
+      this.woken.push(...(this.remembered.get(zone) ?? []).filter((entry) => !group.includes(entry)));
+    }
   }
 
   public volumes(): Record<number, number> {
@@ -114,7 +128,10 @@ async function inHouse(
     server.players.set(zone, { volume: 40 + zone, power: 0 });
     const methods: string[] = [];
     const receiver = new AirPlayReceiver(
-      { name: `room ${zone}`, port: 0, onRequest: (info) => methods.push(info.method) },
+      { name: `room ${zone}`, port: 0, onRequest: (info) => {
+          methods.push(info.method);
+          server.onAirplay(zone, info.method);
+        } },
       () => undefined,
     );
     const { port } = await receiver.start();
@@ -144,6 +161,7 @@ async function inHouse(
     await waitUntil(() => server.groups.length === 0, 1000);
     server.stop();
   }
+  assert.deepEqual(server.woken, [], 'no room may start by itself');
 }
 
 const group = (...members: number[]): unknown =>
@@ -249,6 +267,24 @@ test('rooms the Music Server could not group wait for the next track instead of 
     await leader.output.play({ ...session, stream: { id: 'stream-2' } } as typeof session);
     assert.deepEqual(server.groups, [[1, 2, 3]]);
     assert.deepEqual([leader.opened(), second.opened(), third.opened()], [1, 0, 0]);
+  });
+});
+
+test('rooms that left a Music Server group stay silent when its leader plays again', async () => {
+  await inHouse(async ([leader, second, third], server, session, syncGroup) => {
+    group(81, 82);
+    await leader.output.play(session);
+    // The second room makes way for the third while the music plays.
+    group(81, 83);
+    second.output.clearLeaderAttachment();
+    await syncGroup();
+    assert.deepEqual([leader.opened(), third.opened(), server.groups], [2, 0, [[1, 3]]]);
+    removeGroupByLeader(81);
+    void third.output.stopLocal();
+    await leader.output.stop(session);
+    await leader.output.play(session);
+    assert.deepEqual([leader.opened(), leader.ended(), server.groups], [3, 2, []]);
+    assert.ok(await waitUntil(() => server.volumes()[1] === 10), 'the leader is audible again');
   });
 });
 

@@ -2,7 +2,7 @@ import { readCapabilities } from '@sonn-audio/node-airplay';
 import { createLogger } from '@/shared/logging/logger';
 import type { AirplaySender } from '@/adapters/outputs/airplay/airplaySender';
 import { Ap2Sender } from '@/adapters/outputs/airplay/ap2Sender';
-import { RaopSender } from '@/adapters/outputs/airplay/raopSender';
+import { RaopSender, type RaopSenderConfig } from '@/adapters/outputs/airplay/raopSender';
 
 export interface LaneSenderConfig {
   host: string;
@@ -23,6 +23,8 @@ export interface LaneSenderConfig {
    * receiver can report its own volume changes back to us.
    */
   dacp?: { dacpId: string; activeRemote: string };
+  /** See {@link RaopSenderConfig.endSession}; AirPlay 1 only. */
+  endSession?: RaopSenderConfig['endSession'];
   onUnavailable?: (reason: string) => void;
 }
 
@@ -93,6 +95,7 @@ export class AirplayLaneSender implements AirplaySender {
         ...(config.et !== undefined ? { et: config.et } : {}),
         ...(config.bufferMs !== undefined ? { bufferMs: config.bufferMs } : {}),
         ...(config.dacp ? { dacp: config.dacp } : {}),
+        ...(config.endSession ? { endSession: config.endSession } : {}),
       },
       context,
     );
