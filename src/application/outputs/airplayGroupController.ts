@@ -48,6 +48,10 @@ export type AirplayGroupCoordinator = {
   detachMember: (member: AirplayGroupParticipant) => Promise<void>;
   syncCurrentGroup: (leaderZoneId: number) => Promise<void>;
   onLeaderStopped: (leaderZoneId: number) => void;
+  leaderOf: (zoneId: number) => number | null;
+  isHeld: (zoneId: number) => boolean;
+  hold: (member: AirplayGroupParticipant) => Promise<void>;
+  release: (member: AirplayGroupParticipant, leaderPlaying: boolean) => Promise<void>;
 };
 
 class AirplayGroupController {
@@ -57,6 +61,8 @@ class AirplayGroupController {
   // redundant re-sync (group 'update' events fire on volume/state changes during
   // playback) be a no-op instead of tearing the whole group down and back up.
   private readonly syncedSignature = new Map<number, string>();
+  /** Members that sit out their group, by the leader they would follow. */
+  private readonly held = new Map<number, number>();
 
   public register(zoneId: number, output: AirplayGroupParticipant): void {
     this.outputs.set(zoneId, output);
@@ -64,6 +70,35 @@ class AirplayGroupController {
 
   public unregister(zoneId: number): void {
     this.outputs.delete(zoneId);
+  }
+
+  /** The leader whose stream this zone plays, or null when it plays its own. */
+  public leaderOf(zoneId: number): number | null {
+    const leader = getGroupByZone(zoneId)?.leader;
+    return leader !== undefined && leader !== zoneId && this.outputs.has(leader) ? leader : null;
+  }
+
+  public isHeld(zoneId: number): boolean {
+    const leader = this.held.get(zoneId);
+    return leader !== undefined && leader === this.leaderOf(zoneId);
+  }
+
+  /** Silence this member alone and keep it out until it is released or its leader stops. */
+  public async hold(member: AirplayGroupParticipant): Promise<void> {
+    const leader = this.leaderOf(member.getZoneId());
+    if (leader === null) {
+      return;
+    }
+    this.held.set(member.getZoneId(), leader);
+    await this.detachMember(member);
+  }
+
+  public async release(member: AirplayGroupParticipant, leaderPlaying: boolean): Promise<void> {
+    const leader = this.held.get(member.getZoneId());
+    this.held.delete(member.getZoneId());
+    if (leader !== undefined && leaderPlaying) {
+      await this.syncCurrentGroup(leader);
+    }
   }
 
   /**
@@ -83,7 +118,7 @@ class AirplayGroupController {
     // Already part of the (synced) group — the leader drives our sender, so don't
     // start a competing one. Also closes the race where startSyncedGroup has
     // marked us attached but our sender hasn't finished starting yet.
-    if (output.isAttachedToLeader(group.leader)) {
+    if (output.isAttachedToLeader(group.leader) || this.isHeld(output.getZoneId())) {
       return true;
     }
     output.markAttachedToLeader(group.leader);
@@ -113,7 +148,7 @@ class AirplayGroupController {
       return false;
     }
     const members = group?.members.join();
-    const ids = [...new Set([leaderZoneId, ...(group?.members ?? [])])];
+    const ids = [...new Set([leaderZoneId, ...(group?.members ?? [])])].filter((id) => !this.isHeld(id));
     const outputs = ids
       .map((id) => this.outputs.get(id))
       .filter((o): o is AirplayGroupParticipant => Boolean(o));
@@ -125,7 +160,7 @@ class AirplayGroupController {
     }
     carried.forEach((member) => member.markAttachedToLeader(leaderZoneId));
     const participants = outputs.filter((o) => !carried.includes(o));
-    if (!group?.members.length || (carried.length > 0 && participants.length === 1)) {
+    if (!group?.members.length || ids.length === 1 || (carried.length > 0 && participants.length === 1)) {
       return false;
     }
     const signature = [...ids].sort((a, b) => a - b).join(',');
@@ -180,7 +215,7 @@ class AirplayGroupController {
       return;
     }
     for (const memberId of new Set([group.leader, ...group.members])) {
-      if (memberId === leader.getZoneId()) {
+      if (memberId === leader.getZoneId() || this.isHeld(memberId)) {
         continue;
       }
       const member = this.outputs.get(memberId);
@@ -196,6 +231,7 @@ class AirplayGroupController {
   /** Without the leader's stream a member has nothing to play, so its session ends as well. */
   public onLeaderStopped(leaderZoneId: number): void {
     this.syncedSignature.delete(leaderZoneId);
+    this.held.forEach((leader, zoneId) => leader === leaderZoneId && this.held.delete(zoneId));
     for (const output of this.outputs.values()) {
       if (output.isAttachedToLeader(leaderZoneId)) {
         void output.stopLocal();
@@ -208,6 +244,7 @@ class AirplayGroupController {
     const memberIds = new Set<number>(members);
     memberIds.delete(leaderZoneId);
     for (const memberId of memberIds) {
+      this.held.delete(memberId);
       const member = this.outputs.get(memberId);
       if (!member) {
         continue;
@@ -246,7 +283,16 @@ class AirplayGroupController {
    */
   public async syncCurrentGroup(leaderZoneId: number): Promise<void> {
     const leader = this.outputs.get(leaderZoneId);
-    if (!leader || !leader.isRunning()) {
+    if (!leader) {
+      return;
+    }
+    if (!leader.isRunning()) {
+      // A member's own music ended when it joined, so a session it still has would play silence.
+      for (const member of this.outputs.values()) {
+        if (this.leaderOf(member.getZoneId()) === leaderZoneId && !member.isAttachedToLeader(leaderZoneId)) {
+          await member.stopLocal();
+        }
+      }
       return;
     }
     // Group created/updated while the leader is already playing → re-sync the

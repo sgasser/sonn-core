@@ -85,6 +85,14 @@ export const noopAirplayGroupController: AirplayGroupCoordinator = {
   onLeaderStopped: () => {
     /* noop */
   },
+  leaderOf: () => null,
+  isHeld: () => false,
+  hold: async () => {
+    /* noop */
+  },
+  release: async () => {
+    /* noop */
+  },
 };
 
 export const noopSnapcastCorePort: SnapcastCorePort = {

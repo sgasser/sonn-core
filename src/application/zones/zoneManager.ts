@@ -1230,15 +1230,18 @@ export class ZoneManager {
     if (!output || !control || !group || group.leader === zoneId || group.members.length <= 1) {
       return false;
     }
+    const leaderMode = this.getState(group.leader)?.mode;
+    const leaderPlaying = leaderMode === 'play';
     if (isStop) {
       // A stopped member has nothing left to sit out; the zone's own stop runs as usual.
       if (control.isHeld()) {
         void this.runMemberTransport(zoneId, () => output.stop(null));
+      } else if (leaderPlaying && !groupedTargets?.includes(group.leader)) {
+        // Its own stop reaches no speaker, and the room would play on with the group.
+        void this.runMemberTransport(zoneId, () => control.hold());
       }
       return false;
     }
-    const leaderMode = this.getState(group.leader)?.mode;
-    const leaderPlaying = leaderMode === 'play';
     if (command === 'pause') {
       if (!leaderPlaying || groupedTargets?.includes(group.leader)) {
         return false;

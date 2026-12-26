@@ -1659,6 +1659,25 @@ test('a held squeezelite member stays held when next is pressed on it (#409)', a
   }
 });
 
+test('a member stopped while its group plays goes quiet and sits the group out', async () => {
+  const LEADER = 63;
+  const MEMBER = 64;
+  const stub = stubSqueezeliteMemberPause();
+  const { zoneManager, groupTracker } = await setUpSqueezeliteGroup(LEADER, MEMBER, 'group-stop');
+  try {
+    zoneManager.applyPatch(LEADER, { mode: 'play' });
+    zoneManager.handleCommand(MEMBER, 'stop', undefined, { groupedTargets: [MEMBER, LEADER] });
+    assert.deepEqual(stub.calls, [], 'a stop of the whole group reaches the speaker through the leader');
+
+    zoneManager.handleCommand(MEMBER, 'stop');
+    assert.deepEqual(stub.calls, [`${MEMBER}:hold`]);
+    assert.equal(zoneManager.getState(LEADER)?.mode, 'play');
+  } finally {
+    groupTracker.removeGroupByLeader(LEADER);
+    stub.restore();
+  }
+});
+
 test('content started on a squeezelite member is started on its leader (#409)', async () => {
   // Another Spotify account picked on the member started a session of the member's own,
   // which its speaker never played.

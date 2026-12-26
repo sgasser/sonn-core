@@ -330,3 +330,45 @@ test('a room that plays alone leaves a group it is still in on the Music Server'
     server.groups = [];
   });
 });
+
+test('a room paused alone leaves the playing group on the Music Server until it is played again', async () => {
+  await inHouse(async ([leader, second, third], server, session) => {
+    group(81, 82, 83);
+    await leader.output.play(session);
+    assert.equal(leader.output.memberPause(), null, 'the leader plays its own stream');
+    await second.output.memberPause()!.hold();
+    assert.ok(await waitUntil(() => server.groups[0]?.length === 2 && server.players.get(2)?.volume === 42));
+    assert.deepEqual([server.groups, leader.ended(), third.output.isRunning()], [[[1, 3]], 0, true]);
+
+    await leader.output.play({ ...session, stream: { id: 'stream-2' } } as typeof session);
+    assert.deepEqual([server.groups, second.output.memberPause()?.isHeld()], [[[1, 3]], true]);
+
+    await second.output.memberPause()!.release(true);
+    assert.deepEqual([server.groups, second.output.isRunning(), leader.opened()], [[[1, 2, 3]], true, 2]);
+  });
+});
+
+test('a group whose only other room is paused plays on, and pausing it all brings that room back', async () => {
+  await inHouse(async ([leader, second], server, session) => {
+    group(81, 82);
+    await leader.output.play(session);
+    await second.output.memberPause()!.hold();
+    await leader.output.play({ ...session, stream: { id: 'stream-2' } } as typeof session);
+    assert.ok(await waitUntil(() => server.groups.length === 0));
+    assert.deepEqual([leader.output.isRunning(), leader.ended()], [true, 0]);
+
+    await leader.output.pause(session);
+    await leader.output.resume(session);
+    assert.deepEqual([server.groups, second.output.memberPause()?.isHeld()], [[[1, 2]], false]);
+  });
+});
+
+test('a room that played alone ends its session when it joins a group that is not playing', async () => {
+  await inHouse(async ([, second], server, session, syncGroup) => {
+    await second.output.play({ ...session, zoneId: 82 } as typeof session);
+    group(81, 82);
+    await syncGroup();
+    assert.ok(await waitUntil(() => second.ended() === 1));
+    assert.deepEqual([second.output.isRunning(), server.groups], [false, []]);
+  });
+});

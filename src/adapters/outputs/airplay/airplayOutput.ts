@@ -5,7 +5,7 @@ import { createLogger } from '@/shared/logging/logger';
 import type { PassThrough } from 'node:stream';
 import type { PlaybackSession } from '@/ports/types/playback';
 import { zoneSessionKey } from '@/ports/types/SessionKey';
-import type { PreferredOutput, OutputConfigDefinition, ZoneOutput } from '@/ports/OutputsTypes';
+import type { MemberPauseControl, PreferredOutput, OutputConfigDefinition, ZoneOutput } from '@/ports/OutputsTypes';
 import { computeGroupAnchorNtp } from '@/adapters/outputs/airplay/ap2Sender';
 import { AirplayLaneSender } from '@/adapters/outputs/airplay/laneSender';
 import type { AirplaySender } from '@/adapters/outputs/airplay/airplaySender';
@@ -134,6 +134,19 @@ export class AirPlayOutput implements ZoneOutput {
   /** Grouped zones stay in step here: every device is its own sender, started against one shared anchor. */
   public supportsNativeGrouping(): boolean {
     return true;
+  }
+
+  /** A member plays its leader's stream, so its plays go to the leader and its pause silences this room alone. */
+  public memberPause(): MemberPauseControl | null {
+    const group = this.ports.airplayGroup;
+    if (group.leaderOf(this.zoneId) === null) {
+      return null;
+    }
+    return {
+      isHeld: () => group.isHeld(this.zoneId),
+      hold: () => group.hold(this),
+      release: (leaderPlaying) => group.release(this, leaderPlaying),
+    };
   }
 
   private readonly log = createLogger('Output', 'AirPlay');
