@@ -970,6 +970,9 @@ export class ZoneManager {
       if (this.routeGroupMemberTransport(ctx, command, context?.groupedTargets)) {
         return;
       }
+      if (this.routeGroupMemberVolumeStep(ctx, command, payload)) {
+        return;
+      }
     }
     this.playbackCoordinator.handleCommand(zoneId, command, payload);
   }
@@ -1274,6 +1277,19 @@ export class ZoneManager {
       clientState: 'on',
       power: 'on',
     });
+    return true;
+  }
+
+  /** A volume step starts an idle room (#381); on a member that is the group and not its own queue. */
+  private routeGroupMemberVolumeStep(ctx: ZoneContext, command: string, payload: string | undefined): boolean {
+    const mode = ctx.state.mode;
+    if (command !== 'volume' || !/^[+-]/.test(payload ?? '') || mode === 'play' || this.followedLeader(ctx.id) === null) {
+      return false;
+    }
+    if (mode === 'pause') {
+      this.playbackCoordinator.handleCommand(ctx.id, 'volume_set', payload);
+    }
+    this.handleCommand(ctx.id, 'play');
     return true;
   }
 

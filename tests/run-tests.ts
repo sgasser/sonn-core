@@ -1659,6 +1659,33 @@ test('a held squeezelite member stays held when next is pressed on it (#409)', a
   }
 });
 
+test('a volume step on an idle member starts the group and not the queue of its own', async () => {
+  const LEADER = 61;
+  const MEMBER = 62;
+  const stub = stubSqueezeliteMemberPause();
+  const { zoneManager, groupTracker } = await setUpSqueezeliteGroup(LEADER, MEMBER, 'group-step');
+  const spy = spyZonePlayback(zoneManager);
+  try {
+    zoneManager.applyPatch(LEADER, { mode: 'pause' });
+    zoneManager.handleCommand(MEMBER, 'volume', '+3');
+    assert.deepEqual(spy.calls, [`${MEMBER}:volume_set(+3)`, `${LEADER}:play`]);
+
+    spy.calls.length = 0;
+    zoneManager.applyPatch(LEADER, { mode: 'stop' });
+    zoneManager.handleCommand(MEMBER, 'volume', '+3');
+    assert.deepEqual(spy.calls, [`${LEADER}:play`], 'from a stop the step is only the switch (#413)');
+
+    spy.calls.length = 0;
+    zoneManager.applyPatch(LEADER, { mode: 'play' });
+    zoneManager.handleCommand(MEMBER, 'volume', '+3');
+    assert.deepEqual(spy.calls, [`${MEMBER}:volume(+3)`], 'while the group plays it is a level');
+  } finally {
+    spy.restore();
+    groupTracker.removeGroupByLeader(LEADER);
+    stub.restore();
+  }
+});
+
 test('a member stopped while its group plays goes quiet and sits the group out', async () => {
   const LEADER = 63;
   const MEMBER = 64;
