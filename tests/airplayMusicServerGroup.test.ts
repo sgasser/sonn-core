@@ -61,20 +61,21 @@ class FakeMusicServer {
         this.groups.push([Number(zone), ...joining]);
       }
       this.onSync();
-    } else if (action === 'unsync') {
-      this.groups = this.groups
-        .map((group) => group.filter((entry) => entry !== Number(zone)))
-        .filter((group) => group.length > 1);
     }
     return { getsyncedplayers_result: this.groups.map((group) => ({ players: group.map((playerid) => ({ playerid })) })) };
   }
 
   private player([id, command]: [string, Array<string | number>]): unknown {
-    const player = this.players.get(Number(id.split(':').pop()))!;
+    const zone = Number(id.split(':').pop());
+    const player = this.players.get(zone)!;
     if (command[0] === 'mixer') {
       player.volume = Number(command[2]);
     } else if (command[0] === 'power') {
       player.power = Number(command[1]);
+    } else if (command.join(' ') === 'sync -') {
+      this.groups = this.groups
+        .map((group) => group.filter((entry) => entry !== zone))
+        .filter((group) => group.length > 1);
     }
     return { 'mixer volume': player.power ? player.volume : -player.volume, power: player.power };
   }

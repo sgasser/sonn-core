@@ -32,7 +32,7 @@ export class MusicServerRoom {
       const wanted = [this.zone, ...members.map((member) => member.zone)];
       let current = groups.find((group) => group.includes(this.zone)) ?? [this.zone];
       if (current.some((zone) => !wanted.includes(zone))) {
-        await this.server(`${this.zone}/unsync`);
+        await this.unsync();
         current = [this.zone];
       }
       const joining = members.filter((member) => !current.includes(member.zone));
@@ -42,7 +42,7 @@ export class MusicServerRoom {
       for (const member of joining) {
         await member.remember();
         if (groups.some((group) => group.includes(member.zone))) {
-          await this.server(`${member.zone}/unsync`);
+          await member.unsync();
         }
       }
       await this.server(`${this.zone}/sync/${joining.map((member) => member.zone).join('/')}`);
@@ -58,7 +58,7 @@ export class MusicServerRoom {
   public async leave(): Promise<void> {
     try {
       await this.enqueue(async () => {
-        await this.server(`${this.zone}/unsync`);
+        await this.unsync();
         const before = this.before;
         this.before = null;
         if (before) {
@@ -83,6 +83,11 @@ export class MusicServerRoom {
         message: err instanceof Error ? err.message : String(err),
       });
     }
+  }
+
+  /** Loxone's own command for this takes up to 1.3 seconds per room. */
+  private async unsync(): Promise<void> {
+    await this.player(['sync', '-']);
   }
 
   private async remember(): Promise<void> {
