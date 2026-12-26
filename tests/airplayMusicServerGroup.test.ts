@@ -30,6 +30,10 @@ class FakeMusicServer {
   public broken = false;
   /** Runs while the server is busy grouping. */
   public onSync: () => void = () => undefined;
+  /** The first room that leaves takes the whole group with it. */
+  public dissolvesAtOnce = false;
+  /** Rooms whose saved playlist was loaded twice, because they left without being in a group. */
+  public readonly doubled: number[] = [];
   /** Rooms that started by themselves: grouped when a session ended, but no longer when the next one began. */
   public readonly woken: number[] = [];
   private readonly remembered = new Map<number, number[]>();
@@ -79,6 +83,8 @@ class FakeMusicServer {
       }
       this.onSync();
     } else if (action === 'unsync') {
+      if (!this.groups.some((group) => group.includes(Number(zone)))) this.doubled.push(Number(zone));
+      if (this.dissolvesAtOnce) this.groups = [];
       this.groups = this.groups
         .map((group) => group.filter((entry) => entry !== Number(zone)))
         .filter((group) => group.length > 1);
@@ -167,6 +173,7 @@ async function inHouse(
     server.stop();
   }
   assert.deepEqual(server.woken, [], 'no room may start by itself');
+  assert.deepEqual(server.doubled, [], 'no saved playlist may double');
 }
 
 const group = (...members: number[]): unknown =>
@@ -290,6 +297,17 @@ test('rooms that left a Music Server group stay silent when its leader plays aga
     await leader.output.play(session);
     assert.deepEqual([leader.opened(), leader.ended(), server.groups], [3, 2, []]);
     assert.ok(await waitUntil(() => server.volumes()[1] === 10), 'the leader is audible again');
+  });
+});
+
+test('rooms get back what they were set to when the Music Server dissolves their group at once', async () => {
+  await inHouse(async ([leader], server, session) => {
+    server.dissolvesAtOnce = true;
+    group(81, 82, 83);
+    await leader.output.play(session);
+    await leader.output.stop(session);
+    assert.deepEqual([server.groups, leader.ended()], [[], 1]);
+    assert.deepEqual([server.players.get(2), server.players.get(3)], [{ volume: 42, power: 0 }, { volume: 43, power: 0 }]);
   });
 });
 

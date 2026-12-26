@@ -59,8 +59,11 @@ export class MusicServerRoom {
   public async leave(): Promise<void> {
     try {
       await this.enqueue(async () => {
-        // Slow, but after the media server's own unsync the rooms end up at volume 0.
-        await this.server(`${this.zone}/unsync`);
+        // The server may have dissolved the whole group already; a second unsync doubles a saved playlist.
+        if ((await this.groups()).some((group) => group.includes(this.zone))) {
+          // Slow, but after the media server's own unsync the rooms end up at volume 0.
+          await this.server(`${this.zone}/unsync`);
+        }
         const before = this.before;
         this.before = null;
         if (before) {
