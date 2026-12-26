@@ -42,7 +42,7 @@ test('setconfig and miniservertime answer under their own names (#440)', async (
       setRawAudioConfig: async () => 'abcd1234',
       getCurrentConfigInfo: () => ({ crc32: 'abcd1234', extensions: [] }),
     } as never,
-    configPort: {} as never,
+    configPort: { getRawAudioConfig: () => ({ raw: null }) } as never,
     contentManager: {} as never,
     spotifyInputService: {} as never,
   });
@@ -55,6 +55,22 @@ test('setconfig and miniservertime answer under their own names (#440)', async (
 
   const time = await handlers.miniserverTime('audio/cfg/miniservertime/1794746998');
   assert.equal(keyOf(time), 'miniservertime_result');
+});
+
+test('getconfig answers with the extensions the Miniserver pushed (#529)', async () => {
+  const pushed = { name: 'Extension 1', serial: '000C29678C57', type: 3, subtype: 1, btenable: false, blinkpos: 1 };
+  const handlers = createConfigHandlers({ firmwareVersionNumber: '18.1.0.0' } as never, {
+    notifier: {} as never,
+    configService: { getCurrentConfigInfo: () => ({ crc32: 'abcd1234', extensions: [] }) } as never,
+    configPort: {
+      getSystemConfig: () => ({ audioserver: { macId: OUR_MAC, extensions: [{ mac: pushed.serial, name: pushed.name }] } }),
+      getRawAudioConfig: () => ({ raw: [{ [OUR_MAC]: { players: [], extensions: [pushed] } }] }),
+    } as never,
+    contentManager: {} as never,
+    spotifyInputService: {} as never,
+  });
+  const reply = JSON.parse(serializeResult((await handlers.getConfig('audio/cfg/getconfig')) as never));
+  assert.deepEqual(reply.getconfig_result.extensions, [pushed]);
 });
 
 test('a player pushed without a name keeps the name it has (#441)', () => {

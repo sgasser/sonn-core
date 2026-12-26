@@ -6,7 +6,10 @@ import { ServerHeartbeat } from '../src/adapters/loxone/ws/serverHeartbeat';
 // Loxone subsystem runs (#460), and only while a client is connected to hear it.
 
 const configPort = (paired = true) =>
-  ({ getSystemConfig: () => ({ audioserver: { paired, macId: '9009D03B43E6', extensions: [] } }) }) as any;
+  ({
+    getSystemConfig: () => ({ audioserver: { paired, macId: '9009D03B43E6', extensions: [] } }),
+    getRawAudioConfig: () => ({ raw: null }),
+  }) as any;
 
 function registry(size: number) {
   const sent: string[] = [];
