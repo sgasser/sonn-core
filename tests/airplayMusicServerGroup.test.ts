@@ -97,7 +97,7 @@ class FakeMusicServer {
   }
 }
 
-type Room = { output: AirPlayOutput; opened: () => number; ended: () => number; stop: () => void };
+type Room = { output: AirPlayOutput; replace: () => void; opened: () => number; ended: () => number; stop: () => void };
 
 async function inHouse(
   run: (
@@ -136,8 +136,13 @@ async function inHouse(
     );
     const { port } = await receiver.start();
     const config = { host: HOST, port, features: '0x0', musicServerZone: zone };
+    const create = (): AirPlayOutput => new AirPlayOutput(80 + zone, `Room ${zone}`, config, ports, 10 * zone);
     rooms.push({
-      output: new AirPlayOutput(80 + zone, `Room ${zone}`, config, ports, 10 * zone),
+      output: create(),
+      replace() {
+        void this.output.dispose();
+        this.output = create();
+      },
       opened: () => methods.filter((method) => method === 'RECORD').length,
       ended: () => methods.filter((method) => method === 'TEARDOWN').length,
       stop: () => receiver.stop(),
@@ -285,6 +290,17 @@ test('rooms that left a Music Server group stay silent when its leader plays aga
     await leader.output.play(session);
     assert.deepEqual([leader.opened(), leader.ended(), server.groups], [3, 2, []]);
     assert.ok(await waitUntil(() => server.volumes()[1] === 10), 'the leader is audible again');
+  });
+});
+
+test('a room whose settings changed still plays in a Music Server group', async () => {
+  await inHouse(async ([leader, , third], server, session) => {
+    // The Music Server gives its rooms new AirPlay ports whenever it starts.
+    third.replace();
+    await third.output.stop(null);
+    group(81, 82, 83);
+    await leader.output.play(session);
+    assert.deepEqual(server.groups, [[1, 2, 3]]);
   });
 });
 
