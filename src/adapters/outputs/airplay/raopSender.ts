@@ -22,6 +22,8 @@ const BYTES_PER_PACKET = RAOP_FRAMES_PER_PACKET * BYTES_PER_FRAME;
 /** See {@link PcmRing.waitForPrime}: audio has to exist before RECORD, not after. */
 const PRIME_MS = 400;
 const SEND_TICK_MS = 4;
+/** How long a receiver gets to answer the end of a session before the connection is closed. */
+const TEARDOWN_TIMEOUT_MS = 2000;
 
 /**
  * Total read-ahead the device holds by default, in ms. The old native sender
@@ -56,7 +58,7 @@ export interface RaopSenderConfig {
 
 /**
  * Drives a single AirPlay 1 (RAOP) receiver over node-airplay: an SDP-bodied
- * ANNOUNCE, an unencrypted ALAC stream, and a frame counter for a clock.
+ * ANNOUNCE, an ALAC stream encrypted when the device lists RSA, and a frame counter for a clock.
  *
  * This is the lane for gear that never learned AirPlay 2 — AirPort Express,
  * older AVRs, third-party speakers whose firmware stopped in the AirPlay 1 era.
@@ -315,11 +317,12 @@ export class RaopSender implements AirplaySender {
     this.streamer?.stop();
     this.streamer = null;
     if (this.session) {
-      try {
-        this.session.rtsp.close();
-      } catch {
-        /* the socket is going away either way */
-      }
+      const { rtsp, sessionUrl } = this.session;
+      // Told, not just hung up on: ShairTunes2 keeps its player on the dead stream otherwise.
+      void rtsp
+        .request('TEARDOWN', { uri: sessionUrl, timeoutMs: TEARDOWN_TIMEOUT_MS })
+        .catch(() => undefined)
+        .finally(() => rtsp.close());
       this.session = null;
     }
     this.log.info('RAOP session closed', { ...this.context, reason });
